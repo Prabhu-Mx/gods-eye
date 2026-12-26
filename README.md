@@ -178,3 +178,19 @@ canvas containing projected calibrated camera pixels, not a 360-degree field of 
 Run the existing test command; test_avm includes synthetic geometry, validation,
 compositing and an OpenCV rendering test. This is a stationary experiment, not a
 cycling or driving aid. Keep the mount fixed and repeat calibration after any change.
+
+
+## Phase 5: bird's-eye video only
+
+This branch starts without Hailo, model files, object detection or tracking.
+Run the same command `/usr/bin/python3 app.py`. The default page at
+http://localhost:8080 is now the live bird's-eye view; /avm is an alias.
+Raw camera feeds are at /cameras and the existing calibration at /calibration.
+The previous AI implementation remains in phase-4-live-avm.
+The browser targets up to 10 view refreshes per second (not guaranteed); the
+reported FPS is browser refresh rate, not camera capture FPS or total latency.
+Only fresh frames within the measured calibration hull are projected. Existing
+calibration remains stored on the Pi; recalibrate after moving either camera.
+The narrow initial hallway calibration still limits coverage. For broader view,
+use wider measured markers and repeat the independent checks on level ground.
+No side-camera imagery, road safety functions or hidden-scene reconstruction.
