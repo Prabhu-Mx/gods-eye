@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from calibration import CalibrationStore
 from avm import AVMRenderer
+from depth import DepthWorker
 from urllib.parse import urlsplit, parse_qs
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +29,7 @@ ROOT = Path(__file__).resolve().parent
 calibration = CalibrationStore(ROOT / "calibration.local.json")
 avm_renderer = AVMRenderer()
 avm_lock = threading.Lock()
+depth_worker = DepthWorker(latest, lock, stop, CAMERAS)
 
 
 def capture_worker(name, cap):
@@ -122,7 +124,36 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlsplit(self.path)
-        if parsed.path in ("/", "/avm"):
+        if parsed.path in ("/", "/depth"):
+            body = (ROOT / "depth.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if parsed.path.startswith("/api/depth/"):
+            name = parsed.path.split("/")[-1]
+            if name not in CAMERAS:
+                self._json(404, {"error": "Unknown camera"})
+                return
+            body, metadata = depth_worker.snapshot(name)
+            if body is None:
+                self._json(503, metadata)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Depth-Status", json.dumps(metadata, separators=(",", ":")))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
+        if parsed.path == "/avm":
             body = (ROOT / "avm.html").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -213,9 +244,12 @@ def main():
     server = None
     try:
         open_cameras()
+        worker = threading.Thread(target=depth_worker.run, daemon=True)
+        workers.append(worker)
+        worker.start()
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        print(f"God's Eye video-only mode on port {PORT} (no AI inference)", flush=True)
+        print(f"God's Eye depth mode on port {PORT} (no object detection)", flush=True)
         while not stop.wait(0.5):
             pass
     except KeyboardInterrupt:

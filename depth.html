@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>God's Eye | Live depth</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;color:#e5eef4;background:#101820}body{margin:0 auto;padding:24px;max-width:1500px}header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;border-bottom:1px solid #344550;padding-bottom:16px}h1{font-size:26px;margin:0}p{color:#9db2c2;margin:8px 0}nav{display:flex;gap:18px;flex-wrap:wrap}a{color:#67dfcd}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:20px}section{background:#182632;border:1px solid #30414e;border-radius:14px;overflow:hidden}h2{font-size:18px;margin:0;padding:14px 16px 5px}.status{font-size:14px;margin:8px 16px 14px;min-height:40px;overflow-wrap:anywhere}.labels{display:grid;grid-template-columns:1fr 1fr;text-align:center;gap:1px;color:#b6c5d2;font-size:13px;padding:8px;background:#0b141c}img{display:block;width:100%;min-height:100px;background:#0b141c}img:not([src]){visibility:hidden}.scale{display:flex;align-items:center;gap:12px;margin-top:18px;font-size:14px}.bar{width:170px;height:12px;border-radius:6px;background:linear-gradient(90deg,#30123b,#4675ed,#32d6a5,#a4fc3c,#f8bd28,#d73506,#7a0403)}.note{font-size:13px;line-height:1.5}@media(max-width:900px){.grid{grid-template-columns:1fr}}
+</style></head><body><header><div><h1>God's Eye</h1><p>Live depth estimation · SCDepthV3</p></div><nav><a href="/avm">Bird's-eye view</a><a href="/cameras">Camera feeds</a><a href="/calibration">Calibration</a></nav></header>
+<div class="grid">
+<section><h2>Front camera</h2><p class="status" id="front-status">Starting depth inference</p><div class="labels"><span>RGB frame</span><span>Estimated depth</span></div><img id="front" alt="Front RGB and matched depth"></section>
+<section><h2>Rear camera</h2><p class="status" id="rear-status">Starting depth inference</p><div class="labels"><span>RGB frame</span><span>Estimated depth</span></div><img id="rear" alt="Rear RGB and matched depth"></section>
+</div>
+<div class="scale"><span>Far</span><div class="bar"></div><span>Near</span></div>
+<p class="note">Colours are scaled separately for each frame. They cannot be used to measure distance or compare cameras. Depth is inferred from a single image, and can be wrong. Not for riding or obstacle avoidance.</p>
+<script>
+async function poll(name){
+ const image=document.getElementById(name),status=document.getElementById(name+'-status'),controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),2000);
+ try{
+  const response=await fetch('/api/depth/'+name,{cache:'no-store',signal:controller.signal});
+  if(!response.ok){const info=await response.json();throw Error(info.error||info.state||'Waiting for depth');}
+  const info=JSON.parse(response.headers.get('X-Depth-Status'));
+  const blob=await response.blob(),url=URL.createObjectURL(blob),previous=image.getAttribute('src');
+  image.src=url;if(previous)URL.revokeObjectURL(previous);
+  status.textContent=info.fps+' depth FPS · '+info.inference_ms+' ms inference · '+info.age_ms+' ms source age at server';
+ }catch(e){const previous=image.getAttribute('src');image.removeAttribute('src');if(previous)URL.revokeObjectURL(previous);status.textContent=e.message||'Depth unavailable';}
+ finally{clearTimeout(timeout);setTimeout(()=>poll(name),100);}
+}
+poll('front');poll('rear');
+</script></body></html>

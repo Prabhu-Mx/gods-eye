@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class VideoOnlyTests(unittest.TestCase):
-    def test_app_has_no_ai_imports(self):
+    def test_app_has_no_detection_imports(self):
         tree = ast.parse((ROOT / "app.py").read_text())
         modules = set()
         for node in ast.walk(tree):

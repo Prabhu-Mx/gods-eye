@@ -194,3 +194,31 @@ calibration remains stored on the Pi; recalibrate after moving either camera.
 The narrow initial hallway calibration still limits coverage. For broader view,
 use wider measured markers and repeat the independent checks on level ground.
 No side-camera imagery, road safety functions or hidden-scene reconstruction.
+
+
+## Phase 6: live relative depth
+
+Use HailoRT 4.20.0 and SCDepthV3 for Hailo-8L (Model Zoo v2.14).
+Download the model on the Pi (not into Git):
+
+```bash
+mkdir -p ~/.cache/gods-eye/models
+wget -O ~/.cache/gods-eye/models/scdepthv3.hef https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/ModelZoo/Compiled/v2.14.0/hailo8l/scdepthv3.hef
+```
+
+Run `/usr/bin/python3 app.py`. Open http://localhost:8080/depth (also the root page).
+The existing ground-plane page remains at /avm and the raw feeds at /cameras.
+The optional DEPTH_HEF environment variable overrides the default model path.
+The two USB cameras share a single Hailo inference worker. Per-camera inference
+FPS is measured on the Pi, not the browser. RGB and depth in each panel are from
+the same capture. No object detection is performed. Raw video and AVM remain
+available if the depth model fails to load.
+
+Preprocessing (RGB resize, normalization embedded in the HEF) and dequantized
+logit conversion follow Hailo Model Zoo v2.14 SCDepthV3 configuration:
+https://github.com/hailo-ai/hailo_model_zoo/blob/v2.14/hailo_model_zoo/core/postprocessing/depth_estimation_postprocessing.py
+
+The per-frame colour map is relative; there is no metric scale, shared inter-camera
+scale, temporal reconstruction, 3D point cloud, or novel viewpoint rendering yet.
+SCDepthV3 is an indoor-trained model; outdoor performance must be evaluated.
+No navigation or safety use. The model is externally downloaded and not committed.
