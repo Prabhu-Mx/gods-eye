@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from calibration import CalibrationStore, estimate_point
 from tracker import Tracker
+from avm import AVMRenderer
+from urllib.parse import urlsplit, parse_qs
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from hailo_platform import (
@@ -51,6 +53,8 @@ workers = []
 ROOT = Path(__file__).resolve().parent
 calibration = CalibrationStore(ROOT / "calibration.local.json")
 trackers = {name: Tracker(name[0].upper()) for name in CAMERAS}
+avm_renderer = AVMRenderer()
+avm_lock = threading.Lock()
 
 
 def capture_worker(name, cap):
@@ -155,7 +159,7 @@ pre {white-space:pre-wrap;line-height:1.5;}
 <body>
 <header>
 <h1>God's Eye</h1>
-<small>Edge AI perception | Raspberry Pi + Hailo</small><p><a href="/calibration" style="color:#5ee6af">Calibrate cameras</a> · <a href="/world" style="color:#5ee6af">Live 3D view</a></p>
+<small>Edge AI perception | Raspberry Pi + Hailo</small><p><a href="/calibration" style="color:#5ee6af">Calibrate cameras</a> · <a href="/world" style="color:#5ee6af">Live 3D view</a> · <a href="/avm" style="color:#5ee6af">Live video surround</a></p>
 </header>
 <div class="grid">
  <section class="camera">
@@ -257,6 +261,40 @@ class Handler(BaseHTTPRequestHandler):
             self._json(500, {"error": "Unable to save calibration on the Pi"})
 
     def do_GET(self):
+        parsed = urlsplit(self.path)
+        if parsed.path == "/avm":
+            body = (ROOT / "avm.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if parsed.path == "/api/avm/frame":
+            preview = parse_qs(parsed.query).get("preview", ["0"])[0] == "1"
+            try:
+                with avm_lock:
+                    with lock:
+                        frames = dict(latest)
+                    models = {name: calibration.get(name, CAMERAS[name][0])
+                              for name in CAMERAS}
+                    body, metadata = avm_renderer.render(
+                        frames, models, time.monotonic(), preview
+                    )
+            except (ValueError, RuntimeError, cv2.error) as exc:
+                self._json(503, {"error": str(exc)})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-AVM-Status", json.dumps(metadata, separators=(",", ":")))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         if self.path == "/world":
             body = (ROOT / "world.html").read_bytes()
             self.send_response(200)

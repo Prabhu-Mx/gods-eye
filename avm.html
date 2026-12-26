@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>God's Eye | Live ground view</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;color:#e5eef4;background:#101820}body{margin:0;padding:22px;max-width:1440px;margin:auto}header{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap;border-bottom:1px solid #344550;padding-bottom:18px}h1{margin:0;font-size:26px}p{margin:8px 0;color:#9db2c2}a{color:#67dfcd}nav{display:flex;gap:18px;flex-wrap:wrap}main{display:grid;grid-template-columns:minmax(0,2fr) minmax(240px,1fr);gap:20px;margin-top:20px}.panel{background:#182632;border:1px solid #30414e;border-radius:14px;padding:16px}h2{font-size:18px;margin:0 0 14px}.controls{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:14px}button{background:#3ed6c4;color:#10232b;font:inherit;font-weight:700;border:0;border-radius:7px;padding:8px 12px;cursor:pointer}label{display:flex;gap:8px;align-items:center;font-size:14px}input[type=range]{width:100px;accent-color:#3ed6c4}.view{position:relative;background:#0b141c;border-radius:8px;overflow:hidden;aspect-ratio:4/3;display:grid;place-items:center}canvas,#fallback{width:100%;height:100%;object-fit:contain;display:block}#fallback[hidden],canvas[hidden]{display:none}#notice{position:absolute;top:12px;left:12px;background:#0b141cdd;padding:8px 10px;border-radius:6px;font-size:13px;color:#cae6e5}#banner{color:#ffce84;font-size:14px}dl{margin:0}dt{color:#9db2c2;font-size:14px;margin-top:18px}dd{margin:4px 0;font-size:18px;font-weight:600;overflow-wrap:anywhere}.sub{font-size:13px;line-height:1.5}.preview{margin-top:20px;align-items:flex-start}input[type=checkbox]{accent-color:#3ed6c4}.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:#9db2c2;margin-top:12px}.swatch{display:inline-block;width:12px;height:12px;background:repeating-linear-gradient(45deg,#17252e,#17252e 3px,#34434a 3px,#34434a 4px);margin-right:5px}@media(max-width:780px){body{padding:12px}main{grid-template-columns:1fr}.view{aspect-ratio:1}}
+</style></head>
+<body><header><div><h1>God's Eye</h1><p>Live ground-plane video</p></div><nav><a href="/">Camera feeds</a><a href="/calibration">Calibration</a><a href="/world">Object view</a></nav></header>
+<main><section class="panel"><h2>Virtual camera</h2><div class="controls">
+<button id="top">Top view</button><button id="angled">Angled view</button>
+<label>Height <input id="height" type="range" min="3" max="12" step=".5" value="8"><span id="heightVal">8 m</span></label>
+<label>Tilt down <input id="tilt" type="range" min="30" max="90" value="90"><span id="tiltVal">90°</span></label>
+<label>Rotate <input id="yaw" type="range" min="-180" max="180" value="0"><span id="yawVal">0°</span></label></div>
+<div class="view"><canvas id="scene" aria-label="Live camera pixels projected on ground"></canvas><img id="fallback" hidden alt="Live top-down ground footage"><div id="notice">Waiting for frames</div></div>
+<div class="legend"><span><i class="swatch"></i>Unknown / uncalibrated area</span><span>Cross = rig origin</span><span>+Y = front (at rotation 0°)</span></div>
+<p class="sub">Real camera pixels only inside measured floor regions. Tall objects may stretch or disappear. No view of hidden surfaces.</p></section>
+<aside class="panel"><h2>Live sources</h2><dl><dt>Connection</dt><dd id="connection">Connecting</dd><dt>Front</dt><dd id="front">Waiting</dd><dt>Rear</dt><dd id="rear">Waiting</dd><dt>Visible ground (8 × 8 m)</dt><dd id="coverage">—</dd><dt>Oldest source frame</dt><dd id="age">—</dd></dl>
+<label class="preview"><input type="checkbox" id="preview">Show unchecked calibration (test only)</label><p id="banner" role="status"></p>
+<p class="sub">Stationary prototype only. Camera feeds are not synchronized. Recalibrate after changing mounts. Not for navigation or collision avoidance.</p></aside></main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id), canvas=el('scene'), fallback=el('fallback');
+let gl=canvas.getContext('webgl',{alpha:false}), ready=false, version=0, objectUrl=null, render=()=>{};
+function clearView(){
+  ready=false;
+  if(gl){gl.clearColor(.035,.065,.09,1);gl.clear(gl.COLOR_BUFFER_BIT);}
+  fallback.removeAttribute('src');
+  if(objectUrl){URL.revokeObjectURL(objectUrl);objectUrl=null;}
+}
+function setText(id,value){el(id).textContent=value;}
+function controls(){setText('heightVal',el('height').value+' m');setText('tiltVal',el('tilt').value+'°');setText('yawVal',el('yaw').value+'°');render();}
+for(const id of ['height','tilt','yaw'])el(id).addEventListener('input',controls);
+el('top').onclick=()=>{el('tilt').value=90;el('yaw').value=0;el('height').value=8;controls();};
+el('angled').onclick=()=>{el('tilt').value=55;el('yaw').value=0;el('height').value=7;controls();};
+let upload;
+try{
+ if(!gl)throw Error('WebGL unavailable');
+ const compile=(type,source)=>{const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;};
+ const program=gl.createProgram();
+ gl.attachShader(program,compile(gl.VERTEX_SHADER,`
+ attribute vec2 pos; attribute vec2 uv; varying vec2 texcoord;
+ uniform vec3 eye,right,up,forward; uniform float aspect;
+ void main(){vec3 delta=vec3(pos,0.0)-eye;float d=dot(delta,forward);
+ gl_Position=vec4(dot(delta,right)/(.7*aspect),dot(delta,up)/.7,1.002*d-.2002,d);texcoord=uv;}`));
+ gl.attachShader(program,compile(gl.FRAGMENT_SHADER,`
+ precision mediump float; varying vec2 texcoord; uniform sampler2D image;
+ void main(){gl_FragColor=texture2D(image,texcoord);}`));
+ gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
+ const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+ gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-4,-4,0,1,4,-4,1,1,-4,4,0,0,-4,4,0,0,4,-4,1,1,4,4,1,0]),gl.STATIC_DRAW);
+ for(const [name,offset] of [['pos',0],['uv',8]]){const loc=gl.getAttribLocation(program,name);gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,16,offset);}
+ const texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);
+ for(const [name,value] of [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]])gl.texParameteri(gl.TEXTURE_2D,name,value);
+ const uniform=(name,v)=>gl.uniform3fv(gl.getUniformLocation(program,name),v);
+ render=()=>{
+   const w=Math.max(1,Math.round(canvas.clientWidth*Math.min(devicePixelRatio,2))),h=Math.max(1,Math.round(canvas.clientHeight*Math.min(devicePixelRatio,2)));
+   if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+   gl.viewport(0,0,w,h);gl.clearColor(.035,.065,.09,1);gl.clear(gl.COLOR_BUFFER_BIT);if(!ready)return;
+   const tilt=Number(el('tilt').value)*Math.PI/180,yaw=Number(el('yaw').value)*Math.PI/180,z=Number(el('height').value),c=Math.cos(yaw),s=Math.sin(yaw),d=z/Math.tan(tilt);
+   uniform('eye',[s*d,-c*d,z]);uniform('right',[c,s,0]);uniform('forward',[-s*Math.cos(tilt),c*Math.cos(tilt),-Math.sin(tilt)]);
+   uniform('up',[-s*Math.sin(tilt),c*Math.sin(tilt),Math.cos(tilt)]);
+   gl.uniform1f(gl.getUniformLocation(program,'aspect'),w/h);gl.drawArrays(gl.TRIANGLES,0,6);
+ };
+ upload=async(blob,v)=>{const bitmap=await createImageBitmap(blob);try{if(v!==version)return;gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,bitmap);ready=true;render();}finally{bitmap.close();}};
+ window.addEventListener('resize',render);
+ canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();location.reload();});
+}catch(e){
+ gl=null;canvas.hidden=true;fallback.hidden=false;
+ for(const id of ['height','tilt','yaw','top','angled'])el(id).disabled=true;
+ upload=async(blob,v)=>{if(v!==version)return;const url=URL.createObjectURL(blob);if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=url;fallback.src=url;};
+}
+el('preview').onchange=()=>{version++;clearView();setText('notice','Updating view');setText('banner',el('preview').checked?'Unchecked preview enabled; distances may be wrong.':'');};
+async function poll(){
+ const v=version,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),2000);
+ try{
+   const res=await fetch('/api/avm/frame?preview='+(el('preview').checked?'1':'0'),{cache:'no-store',signal:controller.signal});
+   if(!res.ok)throw Error('Frame unavailable');
+   const status=JSON.parse(res.headers.get('X-AVM-Status')),blob=await res.blob();
+   if(v!==version)return;
+   await upload(blob,v);if(v!==version)return;
+   setText('connection','Live');setText('front',status.cameras.front);setText('rear',status.cameras.rear);
+   setText('coverage',status.coverage_pct+'%');setText('age',status.oldest_age_ms===null?'No valid frames':status.oldest_age_ms+' ms at render');
+   setText('notice',status.oldest_age_ms===null?'No usable calibrated video':(gl?'Live ground video':'Live top view (WebGL unavailable)'));
+   setText('banner',el('preview').checked?'Unchecked preview enabled; distances may be wrong.':'');
+ }catch(e){if(v===version){clearView();setText('connection','Offline');setText('front','Unavailable');setText('rear','Unavailable');setText('coverage','—');setText('age','—');setText('notice','Live frame unavailable');}}
+ finally{clearTimeout(timeout);setTimeout(poll,250);}
+}
+controls();poll();
+</script></body></html>

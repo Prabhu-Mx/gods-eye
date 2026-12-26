@@ -153,3 +153,28 @@ Run all tests:
 
 This remains a stationary indoor demonstration; no obstacle warning,
 lane reconstruction, vehicle control, or moving-platform tilt compensation.
+
+
+## Phase 4: live video surround view (development branch)
+
+Open http://localhost:8080/avm using the existing SSH tunnel. The page projects
+real front and rear camera frames onto an 8 x 8 m ground plane using each saved
+calibration. The virtual camera can rotate, tilt and change height in the browser.
+The original camera feeds and object view remain available. The default is top view;
+if WebGL is unavailable, a fixed top view is provided instead.
+
+Only the measured calibration hull is textured. Unknown areas remain hatched;
+there is no invented scenery, side coverage, depth reconstruction or object shape
+recovery. Camera overlaps use front-camera priority. Tall objects distort because
+all pixels are projected onto the floor. Unchecked calibrations and stale frames
+are excluded unless the user enables the explicit unchecked calibration preview
+(stale frames are always excluded). Existing local calibration is preserved.
+
+The stream is generated on request, with a 512 x 512 JPEG and a 250 ms pause
+between requests. Actual speed depends on Pi load, Hailo inference and network.
+Camera frames are not synchronized. Coverage is the percentage of the 8 x 8 m
+canvas containing projected calibrated camera pixels, not a 360-degree field of view.
+
+Run the existing test command; test_avm includes synthetic geometry, validation,
+compositing and an OpenCV rendering test. This is a stationary experiment, not a
+cycling or driving aid. Keep the mount fixed and repeat calibration after any change.
