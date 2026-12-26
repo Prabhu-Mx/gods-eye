@@ -6,6 +6,7 @@ import threading
 import os
 from pathlib import Path
 from calibration import CalibrationStore, estimate_point
+from tracker import Tracker
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from hailo_platform import (
@@ -49,6 +50,7 @@ captures = {}
 workers = []
 ROOT = Path(__file__).resolve().parent
 calibration = CalibrationStore(ROOT / "calibration.local.json")
+trackers = {name: Tracker(name[0].upper()) for name in CAMERAS}
 
 
 def capture_worker(name, cap):
@@ -153,7 +155,7 @@ pre {white-space:pre-wrap;line-height:1.5;}
 <body>
 <header>
 <h1>God's Eye</h1>
-<small>Edge AI perception | Raspberry Pi + Hailo</small><p><a href="/calibration" style="color:#5ee6af">Calibrate cameras</a></p>
+<small>Edge AI perception | Raspberry Pi + Hailo</small><p><a href="/calibration" style="color:#5ee6af">Calibrate cameras</a> · <a href="/world" style="color:#5ee6af">Live 3D view</a></p>
 </header>
 <div class="grid">
  <section class="camera">
@@ -255,6 +257,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json(500, {"error": "Unable to save calibration on the Pi"})
 
     def do_GET(self):
+        if self.path == "/world":
+            body = (ROOT / "world.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if self.path == "/calibration":
             body = (ROOT / "calibration.html").read_bytes()
             self.send_response(200)
@@ -419,6 +430,7 @@ def main():
                                     frame_width, frame_height
                                 )
                             now = time.monotonic()
+                            trackers[name].update(detections, now, frame_width, frame_height)
                             fps = 0.0
                             if name in previous_time:
                                 fps = 1 / max(now - previous_time[name], 0.001)

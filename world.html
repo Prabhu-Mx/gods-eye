@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>God's Eye | Spatial view</title>
+<style>
+:root{color-scheme:dark;--bg:#101820;--panel:#182530;--line:#354754;--text:#e6f1f4;--muted:#a0b3bf;--front:#45d9cb;--rear:#f6b86c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px system-ui,sans-serif}main{max-width:1500px;margin:auto;padding:24px}header{display:flex;justify-content:space-between;align-items:center;padding-bottom:18px;border-bottom:1px solid var(--line);gap:12px}h1{font-size:25px;margin:0}h2{font-size:16px;margin:0 0 12px}nav{display:flex;gap:16px;flex-wrap:wrap}a{color:var(--front)}.muted{color:var(--muted);font-size:12px}.layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(275px,1fr);gap:16px;margin-top:18px}.card{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:16px;min-width:0}.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:9px;margin-bottom:12px}.toolbar button,.toolbar select{font:inherit;background:#101820;color:var(--text);border:1px solid #526570;border-radius:7px;padding:8px 12px;cursor:pointer}.toolbar button[aria-pressed=true]{background:var(--front);border-color:var(--front);color:#0d2528;font-weight:650}.view{position:relative;overflow:hidden;border:1px solid #425363;border-radius:10px;background:#0b131b}canvas{display:block;width:100%;height:clamp(370px,62vh,720px)}.legend{display:flex;gap:16px;flex-wrap:wrap;padding-top:12px;font-size:12px;color:var(--muted)}.swatch{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}.dot{width:9px;height:9px;display:inline-block;background:#a7b4bd;border-radius:50%;margin-right:7px}.side{display:grid;gap:16px;align-content:start}.metric{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.metric:last-child{border:0}.metric strong{font-size:17px}.camera{margin:9px 0;padding:11px 0;border-bottom:1px solid var(--line)}.camera p{margin:6px 0 0}.status{font-size:12px;margin:8px 0 0}.good{color:var(--front)}.bad{color:#ffae99}.table-wrap{max-height:320px;overflow:auto}table{border-collapse:collapse;width:100%;font-size:12px}th,td{padding:9px 4px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}th{color:var(--muted);font-weight:500}td:last-child{text-align:right}.legend small{font-size:12px}.warning{font-size:12px;line-height:1.6;color:var(--muted);margin-bottom:0}.range{display:flex;align-items:center;gap:7px;margin-left:auto}.empty{padding:16px 4px;color:var(--muted);font-size:13px}
+@media(max-width:800px){main{padding:12px}.layout{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}.range{margin-left:0}canvas{height:440px}}
+</style>
+</head>
+<body><main>
+<header><div><h1>God's Eye</h1><div class="muted">Live spatial perception · stationary prototype</div></div><nav><a href="/">Camera feeds</a><a href="/calibration">Calibration</a></nav></header>
+<div class="layout">
+<section class="card">
+<div class="toolbar"><button id="iso" aria-pressed="true">3D view</button><button id="top" aria-pressed="false">Top view</button><label>Rotate <input id="yaw" type="range" min="-180" max="180" value="0" aria-label="Rotate view"></label><label class="range">Grid radius <select id="range"><option value="3">3 m</option><option value="5">5 m</option><option value="10">10 m</option></select></label></div>
+<div class="view"><canvas id="scene" aria-label="Estimated object positions around the camera rig"></canvas></div>
+<div class="legend"><span><i class="swatch" style="background:var(--front)"></i>Front</span><span><i class="swatch" style="background:var(--rear)"></i>Rear</span><span><i class="swatch" style="background:#d6e4ef"></i>Rig origin</span><span>Shaded areas: calibrated floor region</span></div>
+<p class="warning">Object shapes are schematic, not measured dimensions. Positions are estimated from ground-contact pixels. No lane detection, multi-camera fusion or driving assistance.</p>
+</section>
+<aside class="side">
+<section class="card"><h2>Perception</h2><div class="metric"><span>Positioned detections</span><strong id="positioned">0</strong></div><div class="metric"><span>Unplaced detections</span><strong id="unplaced">0</strong></div><div class="metric"><span>Data connection</span><strong id="connection" class="muted">Connecting</strong></div><div id="front" class="camera">Front camera<br><p class="muted">Waiting for data</p></div><div id="rear" class="camera">Rear camera<br><p class="muted">Waiting for data</p></div></section>
+<section class="card"><h2>Tracked detections</h2><div class="table-wrap"><table><thead><tr><th>ID / class</th><th>X</th><th>Y</th><th>Range</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" class="empty">Waiting for positioned detections</div><p class="warning">IDs are temporary and camera-local. An object seen by two cameras can appear twice.</p></section>
+</aside></div></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id),canvas=$("scene"),ctx=canvas.getContext("2d");
+const colors={front:"#45d9cb",rear:"#f6b86c"};
+let data={},models={},mode="iso",yaw=0,radius=3,connected=false,calibrationReady=false;
+let width=1,height=1,scale=1,cx=0,cy=0;
+function resize(){
+ const r=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
+ width=Math.max(1,r.width);height=Math.max(1,r.height);
+ canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);
+ draw();
+}
+function projected(x,y,z=0){
+ const a=yaw*Math.PI/180, e=mode==="top"?Math.PI/2:Math.PI*0.30;
+ const rx=x*Math.cos(a)-y*Math.sin(a),ry=x*Math.sin(a)+y*Math.cos(a);
+ return [cx+rx*scale,cy-ry*scale*Math.sin(e)-z*scale*Math.cos(e),ry*Math.cos(e)-z*Math.sin(e)];
+}
+function poly(points,fill,stroke){
+ if(!points.length)return;
+ ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);for(const p of points.slice(1))ctx.lineTo(p[0],p[1]);ctx.closePath();
+ if(fill){ctx.fillStyle=fill;ctx.fill()}if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=1;ctx.stroke()}
+}
+function line(a,b,color,w=1){ctx.strokeStyle=color;ctx.lineWidth=w;ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke()}
+function text(s,p,color="#c4d4dd",size=12){ctx.font=size+"px system-ui";ctx.fillStyle=color;ctx.textAlign="center";ctx.fillText(s,p[0],p[1]);}
+function worldHull(m){
+ if(!m||!m.checks_passed||!Array.isArray(m.hull)||!Array.isArray(m.matrix))return [];
+ return m.hull.map(p=>{const a=m.matrix;const q=a.map(r=>r[0]*p[0]+r[1]*p[1]+r[2]);return [q[0]/q[2],q[1]/q[2]]}).filter(p=>p.every(Number.isFinite));
+}
+function shape(x,y,w,l,h,color){
+ const v=[[-w/2,-l/2],[w/2,-l/2],[w/2,l/2],[-w/2,l/2]];
+ const bottom=v.map(p=>projected(x+p[0],y+p[1],0)),top=v.map(p=>projected(x+p[0],y+p[1],h));
+ if(mode!=="top"){
+  const faces=v.map((_,i)=>{const j=(i+1)%4;return {points:[bottom[i],bottom[j],top[j],top[i]],depth:(bottom[i][2]+bottom[j][2])/2,i}});
+  faces.sort((a,b)=>b.depth-a.depth);
+  for(const f of faces)poly(f.points,color+(f.i%2?"66":"99"),color);
+ }
+ poly(top,color+"b8",color);
+}
+function eligible(d,name){
+ return connected&&data[name]?.online&&calibrationReady&&models[name]?.checks_passed&&d.world?.checks_passed&&Number.isFinite(d.world.x_m)&&Number.isFinite(d.world.y_m);
+}
+function objects(){
+ const out=[];
+ for(const name of ["front","rear"])for(const d of (data[name]?.detections||[]))if(eligible(d,name))out.push({...d,camera:name});
+ return out;
+}
+function draw(){
+ ctx.clearRect(0,0,width,height);ctx.fillStyle="#0b131b";ctx.fillRect(0,0,width,height);
+ cx=width/2;cy=height*(mode==="top"?.50:.53);scale=Math.min((width-44)/(2*radius+0.6),(height-65)/(2*radius+0.6));scale=Math.max(5,scale);
+ ctx.save();ctx.beginPath();ctx.rect(0,0,width,height);ctx.clip();
+ for(const name of ["front","rear"]){
+  const hull=worldHull(models[name]);if(hull.length>=3)poly(hull.map(p=>projected(...p)),colors[name]+"15",colors[name]+"70");
+ }
+ for(let i=-radius;i<=radius;i++){
+  const strong=i===0;line(projected(i,-radius),projected(i,radius),strong?"#73858c":"#273744",strong?1.5:1);
+  line(projected(-radius,i),projected(radius,i),strong?"#73858c":"#273744",strong?1.5:1);
+  if(i!==0){const p=projected(0,i);text((i>0?"+":"")+i+" m",[p[0]+19,p[1]-4],"#8b9faa",10);}
+ }
+ text("FRONT +Y",projected(0,radius+.3),"#b5d3db",11);
+ text("REAR −Y",projected(0,-radius-.3),"#b5d3db",11);
+ const all=objects().filter(d=>Math.abs(d.world.x_m)<=radius&&Math.abs(d.world.y_m)<=radius);
+ const items=[{rig:true,x:0,y:0},...all.map(d=>({d,x:d.world.x_m,y:d.world.y_m}))];
+ items.sort((a,b)=>projected(b.x,b.y)[2]-projected(a.x,a.y)[2]);
+ for(const i of items){
+  if(i.rig){shape(0,0,.18,.32,.22,"#d6e4ef");const p=projected(0,0,.22);text("RIG",[p[0],p[1]-12],"#e9f4fc",11);continue;}
+  const d=i.d,c=colors[d.camera],p=projected(i.x,i.y);
+  const dims=d.class==="person"?[.23,.23,.72]:["car","truck","bus"].includes(d.class)?[.43,.7,.33]:["bicycle","motorcycle"].includes(d.class)?[.22,.40,.35]:[.28,.28,.30];
+  ctx.fillStyle=c;ctx.beginPath();ctx.arc(p[0],p[1],4,0,Math.PI*2);ctx.fill();
+  shape(i.x,i.y,...dims,c);
+  const label=projected(i.x,i.y,dims[2]);text(d.track_id+" "+d.class,[label[0],label[1]-10],c,11);
+ }
+ ctx.restore();if(!connected)text("Waiting for live data",[cx,24],"#ffae99",13);
+}
+function update(){
+ const placed=objects(),active=["front","rear"].filter(n=>connected&&data[n]?.online);
+ const count=active.reduce((s,n)=>s+(data[n]?.detections||[]).length,0);
+ $("positioned").textContent=placed.length;$("unplaced").textContent=Math.max(0,count-placed.length);
+ $("connection").textContent=connected?"Live":"Offline";$("connection").className=connected?"good":"bad";
+ for(const name of ["front","rear"]){
+  const node=$(name);node.replaceChildren();
+  const b=document.createElement("strong");b.textContent=name==="front"?"Front camera":"Rear camera";node.append(b);
+  const p=document.createElement("p");
+  const isLive=active.includes(name);p.className=isLive?"good status":"bad status";
+  p.textContent=(isLive?data[name].fps+" AI FPS":"Offline / waiting")+" · "+(isLive&&calibrationReady&&models[name]?.checks_passed?"Calibration checked":"Calibration not confirmed");node.append(p);
+ }
+ const rows=$("rows");rows.replaceChildren();
+ for(const d of placed){
+  const tr=document.createElement("tr");for(const val of [d.track_id+" "+d.class,d.world.x_m.toFixed(2),d.world.y_m.toFixed(2),d.world.range_m.toFixed(2)+" m"]){const td=document.createElement("td");td.textContent=val;tr.append(td)}rows.append(tr);
+ }
+ $("empty").hidden=placed.length>0;
+ $("empty").textContent=connected?"No positioned detections in calibrated regions":"Waiting for live data";
+ draw();
+}
+async function get(url){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),1500);
+ try{const r=await fetch(url,{cache:"no-store",signal:controller.signal});if(!r.ok)throw Error("HTTP "+r.status);return await r.json()}finally{clearTimeout(timer)}
+}
+async function poll(){
+ try{data=await get("/api/detections");connected=true;}catch(e){connected=false;data={}}
+ update();setTimeout(poll,180);
+}
+async function calibrationPoll(){
+ try{const results=await Promise.all(["front","rear"].map(n=>get("/api/calibration/"+n)));models={front:results[0].model,rear:results[1].model};calibrationReady=true;}
+ catch(e){calibrationReady=false;models={}}
+ update();setTimeout(calibrationPoll,1200);
+}
+function setMode(value){mode=value;$("iso").setAttribute("aria-pressed",value==="iso");$("top").setAttribute("aria-pressed",value==="top");draw()}
+$("iso").onclick=()=>setMode("iso");$("top").onclick=()=>setMode("top");
+$("yaw").oninput=e=>{yaw=Number(e.target.value);draw()};
+$("range").onchange=e=>{radius=Number(e.target.value);draw()};
+new ResizeObserver(resize).observe(canvas);resize();poll();calibrationPoll();
+</script></body></html>

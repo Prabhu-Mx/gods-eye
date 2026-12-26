@@ -124,3 +124,32 @@ of degenerate points and exclusion of out-of-region estimates. They do not test
 physical camera accuracy. Current limitations: fixed camera, flat ground,
 uncorrected lens distortion, and approximate bounding-box ground contact.
 No moving-platform compensation, object tracking or 3D rendering yet.
+
+
+## Phase 3: live spatial view (development branch)
+
+Open http://localhost:8080/world via the existing SSH tunnel. The dashboard
+places each detection at its estimated X/Y position, with colour indicating
+front or rear camera. The 3D and top views share the same world coordinates,
+a metre grid, and the calibrated floor regions. Only detections whose saved
+calibration passes the indoor checks and whose ground point falls inside the
+fitted region are placed. Objects outside the visible grid remain listed.
+
+Each camera now has a simple same-class bounding-box tracker. Track IDs
+(e.g. F-1 and R-1) are temporary and unique within a camera for one running
+process. They can change after occlusion, fast movement, or misclassification.
+There is no cross-camera deduplication, tracking identity, or velocity
+estimation. Object shapes and heights in the scene are illustrative.
+
+Your existing ignored calibration.local.json file stays on the Pi when
+switching branches, provided you use the same checkout and camera paths.
+Do not move the cameras without recalibrating.
+
+Run all tests:
+
+```bash
+/usr/bin/python3 -m unittest discover -s tests -v
+```
+
+This remains a stationary indoor demonstration; no obstacle warning,
+lane reconstruction, vehicle control, or moving-platform tilt compensation.
