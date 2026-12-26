@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>God's Eye | Camera calibration</title>
+<style>
+:root{color-scheme:dark;--bg:#10151d;--panel:#182331;--line:#304359;--muted:#a0afc0;--accent:#64e8b6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#e8eef6;font:15px system-ui,sans-serif}
+main{max-width:1150px;margin:auto;padding:24px}header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:16px;margin-bottom:20px}h1{font-size:26px;margin:0}h2{font-size:17px;margin:0 0 12px}p{line-height:1.5}a{color:var(--accent)}.muted{color:var(--muted);font-size:13px}
+.grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(280px,1fr);gap:16px}.card{padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}button,select,input{font:inherit;border:1px solid #516274;border-radius:6px;padding:9px 10px;background:#101923;color:inherit}button{cursor:pointer}button.primary{background:#64e8b6;border-color:#64e8b6;color:#10251c;font-weight:600}button:disabled{opacity:.45;cursor:not-allowed}
+canvas{display:block;width:100%;background:#0b1017;border-radius:6px;cursor:crosshair;min-height:120px}label{display:block;color:var(--muted);font-size:13px;margin-bottom:5px}.coordinates{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}.coordinates input{width:100%}.stack{display:grid;gap:10px}.table-wrap{max-height:300px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:7px 3px;border-bottom:1px solid var(--line)}td button{padding:4px 6px}.fit{color:#64e8b6}.check{color:#ffca79}.error{color:#ff9d9d}.status{min-height:24px;margin:10px 0;white-space:pre-wrap}.result{padding:12px;background:#101923;border-radius:8px;line-height:1.6;white-space:pre-wrap}.legend{display:flex;gap:14px;font-size:12px;margin:10px 0 0}.pending{color:#8ebcff}.help{margin-top:16px}
+@media(max-width:800px){main{padding:14px}.grid{grid-template-columns:1fr}header{gap:10px}h1{font-size:22px}}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>Camera calibration</h1><div class="muted">God's Eye · stationary ground-plane test</div></div><a href="/">Live dashboard</a></header>
+<div class="grid">
+<section class="card">
+<h2>Camera snapshot</h2>
+<div class="toolbar">
+<select id="camera" aria-label="Camera"><option value="front">Front camera</option><option value="rear">Rear camera</option></select>
+<button id="snapshot">Capture snapshot</button>
+</div>
+<canvas id="canvas" width="640" height="480" aria-label="Click a measured floor marker"></canvas>
+<div class="legend"><span class="fit">● Fit point</span><span class="check">● Check point</span><span class="pending">● Pending point</span></div>
+<p class="muted">Click each floor marker on this frozen image. Keep the camera fixed. If it has moved, clear the saved calibration and start again.</p>
+</section>
+<section class="card stack">
+<h2>Measured floor points</h2>
+<div class="muted" id="picked">Select a point in the image first.</div>
+<div class="coordinates">
+<div><label for="x">X (metres, right +)</label><input type="number" id="x" step="0.01" placeholder="0.50"></div>
+<div><label for="y">Y (metres, forward +)</label><input type="number" id="y" step="0.01" placeholder="1.00"></div>
+</div>
+<div class="toolbar"><select id="kind" aria-label="Point type"><option value="fit">Fit point</option><option value="check">Independent check</option></select><button id="add" disabled>Add point</button></div>
+<div class="table-wrap"><table><thead><tr><th>#</th><th>Type</th><th>X / Y (m)</th><th>Error (m)</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="muted" id="count">0 fit · 0 check</div>
+<div class="toolbar"><button class="primary" id="save" disabled>Fit &amp; save</button><button id="clear">Clear calibration</button></div>
+<div id="status" class="status" role="status"></div>
+<div id="result" class="result">Not calibrated.</div>
+</section>
+</div>
+<section class="card help"><h2>Floor reference</h2>
+<p>Mark one common origin on the floor between the cameras. Both cameras use the same X/Y axes: X increases to the right of the forward-facing direction, Y increases forwards. Rear points normally have negative Y.</p>
+<p>Use at least six fitting points spread across the visible floor in two dimensions, then two separate measured check points inside that region. Example: three rows of two fitting markers, with two more markers between them. Measure their coordinates from the common origin, not from the camera.</p>
+<p class="muted">Estimates are shown only inside the fitted point region. Two independent check points help assess error for this setup; they do not make it suitable for driving assistance. Camera tilt, motion, lens distortion and objects above the ground can invalidate results.</p>
+</section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const canvas = $("canvas"), ctx = canvas.getContext("2d");
+let camera = "front", points = [], pending = null, snapshot = null, dirty = false, busy = false, model = null;
+function status(text, error=false){$("status").textContent=text;$("status").className=error?"status error":"status";}
+function report(m){
+ if(!m){$("result").textContent="Not calibrated.";return;}
+ let s="Fit RMS error: "+m.fit_rmse_m.toFixed(3)+" m\n";
+ s+="Check RMS error: "+(m.check_rmse_m===null?"Not measured":m.check_rmse_m.toFixed(3)+" m")+"\n";
+ s+=m.checks_passed?"Independent checks passed (indoor test only).":"Not validated: add/check two independent points within the fitted area.";
+ $("result").textContent=s;
+}
+function draw(){
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ if(snapshot)ctx.drawImage(snapshot,0,0,canvas.width,canvas.height);
+ for(let i=0;i<points.length;i++){
+  const p=points[i];marker(p.u,p.v,p.kind==="fit"?"#64e8b6":"#ffca79",String(i+1));
+ }
+ if(pending)marker(pending.u,pending.v,"#8ebcff","+");
+}
+function marker(u,v,color,label){
+ ctx.beginPath();ctx.arc(u,v,6,0,2*Math.PI);ctx.fillStyle=color;ctx.fill();
+ ctx.strokeStyle="#000";ctx.lineWidth=2;ctx.stroke();
+ ctx.font="bold 13px Arial";ctx.lineWidth=3;ctx.strokeText(label,u+9,v-8);
+ ctx.fillStyle=color;ctx.fillText(label,u+9,v-8);
+}
+function update(){
+ const fits=points.filter(p=>p.kind==="fit").length;
+ $("count").textContent=fits+" fit · "+(points.length-fits)+" check";
+ $("add").disabled=!pending||busy||points.length>=40;
+ $("save").disabled=!snapshot||fits<6||busy;
+ $("snapshot").disabled=busy;$("camera").disabled=busy;$("clear").disabled=busy;
+ $("picked").textContent=pending?"Image pixel: "+pending.u.toFixed(1)+", "+pending.v.toFixed(1):"Select a point in the image first.";
+ const rows=$("rows");rows.replaceChildren();
+ points.forEach((p,i)=>{
+  const tr=document.createElement("tr");
+  [i+1,p.kind,p.x.toFixed(2)+" / "+p.y.toFixed(2),p.error_m==null?"—":p.error_m.toFixed(3)].forEach((val,j)=>{
+   const td=document.createElement("td");td.textContent=val;if(j===1)td.className=p.kind;tr.append(td);
+  });
+  const td=document.createElement("td"),b=document.createElement("button");
+  b.textContent="Remove";b.disabled=busy;b.setAttribute("aria-label","Remove point "+(i+1));
+  b.onclick=()=>{points.splice(i,1);changed();};td.append(b);tr.append(td);rows.append(tr);
+ });
+ draw();
+}
+function changed(){dirty=true;points=points.map(({u,v,x,y,kind})=>({u,v,x,y,kind}));report(null);update();}
+async function json(url,opts){
+ const res=await fetch(url,opts);
+ const data=await res.json();
+ if(!res.ok)throw Error(data.error||"Request failed");
+ return data;
+}
+async function capture(){
+ const res=await fetch("/snapshot/"+camera,{cache:"no-store"});
+ if(!res.ok)throw Error("No recent frame. Check the camera is running.");
+ const blob=await res.blob(),url=URL.createObjectURL(blob),im=new Image();
+ try{await new Promise((resolve,reject)=>{im.onload=resolve;im.onerror=reject;im.src=url;});}
+ finally{URL.revokeObjectURL(url);}
+ if(points.length && snapshot && (im.width!==canvas.width||im.height!==canvas.height)){
+  points=[];model=null;dirty=true;report(null);status("Resolution changed. Recalibrate.");
+ }
+ snapshot=im;canvas.width=im.width;canvas.height=im.height;pending=null;
+}
+async function load(){
+ busy=true;points=[];pending=null;snapshot=null;model=null;dirty=false;report(null);update();status("Loading camera...");
+ try{
+  await capture();
+  const data=await json("/api/calibration/"+camera);
+  if(data.model && data.model.width===canvas.width && data.model.height===canvas.height){
+   model=data.model;points=model.points;report(model);
+  } else if(data.model){status("Saved image size differs. Recalibrate.",true);return;}
+  status("Snapshot ready.");
+ }catch(e){status(e.message,true);}
+ finally{busy=false;update();}
+}
+$("camera").onchange=()=>{
+ const chosen=$("camera").value;
+ if(dirty&&!confirm("Discard unsaved points?")){$("camera").value=camera;return;}
+ camera=chosen;load();
+};
+$("snapshot").onclick=async()=>{
+ busy=true;update();try{await capture();status("Snapshot refreshed. Keep the camera position fixed.");}
+ catch(e){status(e.message,true);}finally{busy=false;update();}
+};
+canvas.onclick=e=>{
+ if(!snapshot||busy)return;
+ const r=canvas.getBoundingClientRect();
+ pending={u:Math.min(canvas.width-0.01,Math.max(0,(e.clientX-r.left)*canvas.width/r.width)),
+          v:Math.min(canvas.height-0.01,Math.max(0,(e.clientY-r.top)*canvas.height/r.height))};
+ update();
+};
+$("add").onclick=()=>{
+ const x=$("x"),y=$("y");
+ if(!pending||x.value===""||y.value===""||!Number.isFinite(x.valueAsNumber)||!Number.isFinite(y.valueAsNumber)){
+  status("Enter measured X and Y in metres.",true);return;
+ }
+ points.push({...pending,x:x.valueAsNumber,y:y.valueAsNumber,kind:$("kind").value});
+ pending=null;x.value="";y.value="";changed();status("Point added.");
+};
+$("save").onclick=async()=>{
+ busy=true;update();status("Fitting calibration...");
+ try{
+  const data=await json("/api/calibration/"+camera,{
+   method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({points,width:canvas.width,height:canvas.height})
+  });
+  model=data.model;points=model.points;dirty=false;report(model);status("Calibration saved on the Pi.");
+ }catch(e){status(e.message,true);}finally{busy=false;update();}
+};
+$("clear").onclick=async()=>{
+ if(!confirm("Remove all points and saved calibration for this camera?"))return;
+ busy=true;update();
+ try{
+  await json("/api/calibration/"+camera,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({clear:true})});
+  points=[];pending=null;dirty=false;model=null;report(null);status("Calibration cleared.");
+ }catch(e){status(e.message,true);}finally{busy=false;update();}
+};
+load();
+</script>
+</body>
+</html>

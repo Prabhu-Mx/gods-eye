@@ -82,3 +82,45 @@ Bounding boxes and ground points are image pixels, not measured distances. Frame
 This is a research and demonstration project, not a driving aid or safety-critical system. It provides no steering, braking or vehicle control. Test with stationary equipment and verify calibration. Do not rely on detection results when driving. The application serves live images in memory and does not intentionally record video. Keep the service behind SSH or other appropriate access controls; never publish camera footage, device-specific secrets, or credentials.
 
 GitHub is the source of truth; the Pi holds a deployment checkout. There is no requirement to store source files on the personal laptop.
+
+
+## Phase 2: stationary camera calibration (development branch)
+
+With both cameras fixed and upright, put a reference mark on the floor between them.
+Define +X to the right of the forward direction and +Y forwards. Measure all floor
+markers from this origin in metres (rear markers typically have negative Y).
+
+Open the dashboard through the same SSH tunnel and visit
+http://localhost:8080/calibration. Select a camera and capture a snapshot. Click each
+visible floor marker, enter its measured X and Y coordinates, and add it as a fit
+point. Use a minimum of six distributed fit points: for example, three rows of two
+points at X = -0.3 and +0.3 metres with Y = 0.5, 1.0 and 1.5 metres, adjusted to
+your camera view. Use negative Y coordinates behind the origin. Add two separately
+measured check points inside the fitted area. Choose "Independent check" for these;
+they are not used to fit the transform.
+
+Fit and save, then repeat for the other camera. The dashboard and
+`/api/detections` will report each detection's `world` position (X, Y, and
+range from the shared origin) when its approximate ground contact point is inside
+the calibrated area. The saved calibration is `calibration.local.json` on the Pi
+and is intentionally excluded from Git. Camera paths and image resolutions must
+match. Clear and redo calibration whenever camera tilt, mounting position,
+orientation or resolution changes.
+
+The provisional indoor check flag requires a fit RMS error at most 0.15 m and at
+least two distinct independent check points inside the fitted area, each with
+error at most 0.20 m. These are development thresholds, not verified performance
+claims. Position estimates can still be wrong. No extrapolation outside the
+fitted image region is provided.
+
+### Calibration tests
+
+```bash
+/usr/bin/python3 -m unittest discover -s tests -v
+```
+
+The tests use synthetic projective points and verify calibration storage, rejection
+of degenerate points and exclusion of out-of-region estimates. They do not test
+physical camera accuracy. Current limitations: fixed camera, flat ground,
+uncorrected lens distortion, and approximate bounding-box ground contact.
+No moving-platform compensation, object tracking or 3D rendering yet.

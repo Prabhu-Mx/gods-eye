@@ -4,6 +4,8 @@ import time
 import json
 import threading
 import os
+from pathlib import Path
+from calibration import CalibrationStore, estimate_point
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from hailo_platform import (
@@ -45,6 +47,8 @@ images = {}
 stats = {}
 captures = {}
 workers = []
+ROOT = Path(__file__).resolve().parent
+calibration = CalibrationStore(ROOT / "calibration.local.json")
 
 
 def capture_worker(name, cap):
@@ -149,7 +153,7 @@ pre {white-space:pre-wrap;line-height:1.5;}
 <body>
 <header>
 <h1>God's Eye</h1>
-<small>Edge AI perception | Raspberry Pi + Hailo</small>
+<small>Edge AI perception | Raspberry Pi + Hailo</small><p><a href="/calibration" style="color:#5ee6af">Calibrate cameras</a></p>
 </header>
 <div class="grid">
  <section class="camera">
@@ -179,7 +183,9 @@ async function refresh(){
    }
    document.getElementById(name).textContent=s.fps+' AI FPS | '+s.count+' objects';
    for(const d of s.detections){
-    lines.push(name.toUpperCase()+' | '+d.class+' | '+Math.round(d.confidence*100)+'%');
+    const pos=d.world;
+    const label=pos?' | X '+pos.x_m.toFixed(2)+' m, Y '+pos.y_m.toFixed(2)+' m'+(pos.checks_passed?' (estimated)':' (unvalidated)'):' | position unavailable';
+    lines.push(name.toUpperCase()+' | '+d.class+' | '+Math.round(d.confidence*100)+'%'+label);
    }
   }
   document.getElementById('objects').textContent=lines.join('\\n') || 'No objects detected';
@@ -199,7 +205,96 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _json(self, status, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        prefix = "/api/calibration/"
+        if not self.path.startswith(prefix):
+            self.send_error(404)
+            return
+        name = self.path[len(prefix):]
+        if name not in CAMERAS:
+            self._json(404, {"error": "Unknown camera"})
+            return
+        if self.headers.get_content_type() != "application/json":
+            self._json(415, {"error": "Expected JSON"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 32768:
+                raise ValueError("Invalid request length")
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError("Expected an object")
+            if payload.get("clear") is True:
+                calibration.clear(name)
+                self._json(200, {"model": None})
+                return
+            width, height = payload.get("width"), payload.get("height")
+            if type(width) is not int or type(height) is not int:
+                raise ValueError("Expected integer image dimensions")
+            with lock:
+                item = latest.get(name)
+            if not item or time.monotonic() - item[1] > 3:
+                raise ValueError("No recent camera frame")
+            actual_height, actual_width = item[2].shape[:2]
+            if (width, height) != (actual_width, actual_height):
+                raise ValueError("Image size has changed; capture a fresh snapshot")
+            model = calibration.save(name, CAMERAS[name][0], payload.get("points"), width, height)
+            self._json(200, {"model": model})
+        except (ValueError, TypeError, KeyError, np.linalg.LinAlgError) as exc:
+            self._json(400, {"error": str(exc)})
+        except OSError:
+            self._json(500, {"error": "Unable to save calibration on the Pi"})
+
     def do_GET(self):
+        if self.path == "/calibration":
+            body = (ROOT / "calibration.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if self.path.startswith("/api/calibration/"):
+            name = self.path.split("/")[-1]
+            if name not in CAMERAS:
+                self._json(404, {"error": "Unknown camera"})
+                return
+            self._json(200, {"model": calibration.get(name, CAMERAS[name][0])})
+            return
+
+        if self.path.startswith("/snapshot/"):
+            name = self.path.split("/")[-1]
+            if name not in CAMERAS:
+                self.send_error(404)
+                return
+            with lock:
+                item = latest.get(name)
+            if not item or time.monotonic() - item[1] > 3:
+                self.send_error(503, "Camera frame unavailable")
+                return
+            ok, jpg = cv2.imencode(".jpg", item[2], [cv2.IMWRITE_JPEG_QUALITY, 90])
+            if not ok:
+                self.send_error(503, "Snapshot encoding failed")
+                return
+            body = jpg.tobytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if self.path == "/":
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -315,6 +410,14 @@ def main():
                             detections = postprocess(
                                 result[output_name][0], frame, iw, ih, scale, px, py
                             )
+                            frame_height, frame_width = frame.shape[:2]
+                            model = calibration.get(name, CAMERAS[name][0])
+                            for detection in detections:
+                                # Bounding-box ground contact is only an approximation.
+                                detection["world"] = estimate_point(
+                                    model, detection["ground_point"],
+                                    frame_width, frame_height
+                                )
                             now = time.monotonic()
                             fps = 0.0
                             if name in previous_time:

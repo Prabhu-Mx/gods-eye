@@ -32,3 +32,6 @@ logs/
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Local calibration temporary file
+calibration.local.tmp
